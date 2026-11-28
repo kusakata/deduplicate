@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Find visual video duplicates and recommend the higher-resolution file to keep (Electron desktop app)",
   "main": "electron/main.js",
-  "author": "a25136sh",
+  "author": "a25136sh <a25136sh@users.noreply.github.com>",
   "license": "MIT",
   "homepage": "https://github.com/a25136sh/video-duplicate-finder",
   "repository": {
@@ -56,7 +56,8 @@
         "deb"
       ],
       "category": "Utility",
-      "synopsis": "Find visual duplicates among video files"
+      "synopsis": "Find visual duplicates among video files",
+      "maintainer": "a25136sh <a25136sh@users.noreply.github.com>"
     },
     "win": {
       "target": [
