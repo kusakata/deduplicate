@@ -1,5 +1,8 @@
 "use strict";
 
+const I18n = window.VdfI18n;
+let locale = I18n.detectLocale();
+
 const els = {
   folder: document.getElementById("folder"),
   recursive: document.getElementById("recursive"),
@@ -23,12 +26,71 @@ const els = {
   dialog: document.getElementById("confirm-dialog"),
   confirmMessage: document.getElementById("confirm-message"),
   confirmList: document.getElementById("confirm-list"),
+  langEn: document.getElementById("lang-en"),
+  langJa: document.getElementById("lang-ja"),
 };
 
 /** @type {Map<string, HTMLInputElement>} */
 const checkboxByPath = new Map();
 let scanning = false;
 let lastResult = null;
+
+function t(key, vars) {
+  return I18n.t(locale, key, vars);
+}
+
+function applyStaticI18n() {
+  document.documentElement.lang = locale === "ja" ? "ja" : "en";
+  document.title = t("appTitle");
+
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const key = el.getAttribute("data-i18n");
+    if (key) el.textContent = t(key);
+  });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-placeholder");
+    if (key) el.setAttribute("placeholder", t(key));
+  });
+  document.querySelectorAll("[data-i18n-aria]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-aria");
+    if (key) el.setAttribute("aria-label", t(key));
+  });
+
+  const langGroup = document.querySelector(".lang-switch");
+  if (langGroup) langGroup.setAttribute("aria-label", t("langLabel"));
+
+  if (els.langEn) els.langEn.setAttribute("aria-pressed", locale === "en" ? "true" : "false");
+  if (els.langJa) els.langJa.setAttribute("aria-pressed", locale === "ja" ? "true" : "false");
+  if (els.langEn) els.langEn.classList.toggle("active", locale === "en");
+  if (els.langJa) els.langJa.classList.toggle("active", locale === "ja");
+
+  if (!scanning && els.statusText.dataset.dynamic !== "1") {
+    els.statusText.textContent = t("statusIdle");
+  }
+
+  updateDeleteButton();
+  if (lastResult) {
+    renderGroups(lastResult);
+  } else if (!scanning) {
+    els.summary.textContent = t("summaryIdle");
+  }
+
+  if (window.vdf && window.vdf.setLocale) {
+    window.vdf.setLocale(locale);
+  }
+}
+
+function setLocale(next) {
+  const normalized = I18n.normalizeLocale(next);
+  if (!I18n.SUPPORTED.includes(normalized)) return;
+  locale = normalized;
+  try {
+    localStorage.setItem("vdf.locale", locale);
+  } catch {
+    // ignore
+  }
+  applyStaticI18n();
+}
 
 function formatSize(nbytes) {
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -63,7 +125,10 @@ function setProgress(current, total, message) {
   const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
   els.progressBar.style.width = `${pct}%`;
   els.progressTrack.setAttribute("aria-valuenow", String(pct));
-  if (message) els.statusText.textContent = message;
+  if (message) {
+    els.statusText.dataset.dynamic = "1";
+    els.statusText.textContent = message;
+  }
   els.progressCount.textContent = total > 0 ? `${current} / ${total}` : "";
 }
 
@@ -91,7 +156,7 @@ function selectedCandidatePaths() {
 function updateDeleteButton() {
   const n = selectedCandidatePaths().length;
   els.btnDelete.disabled = n === 0;
-  els.btnDelete.textContent = n > 0 ? `選択を削除… (${n})` : "選択を削除…";
+  els.btnDelete.textContent = n > 0 ? t("deleteSelectedN", { n }) : t("deleteSelected");
 }
 
 function renderGroups(result) {
@@ -104,14 +169,17 @@ function renderGroups(result) {
 
   if (!groups.length) {
     els.summary.textContent = result
-      ? `解析動画 ${videoCount} 本。重複グループは見つかりませんでした。`
-      : "まだスキャンしていません。";
+      ? t("summaryNone", { videos: videoCount })
+      : t("summaryIdle");
     els.btnSelectCandidates.disabled = true;
     updateDeleteButton();
     return;
   }
 
-  els.summary.textContent = `解析動画 ${videoCount} 本 / 重複グループ ${groups.length} 件。★ KEEP 以外が削除候補です（確認なしでは削除しません）。`;
+  els.summary.textContent = t("summaryFound", {
+    videos: videoCount,
+    groups: groups.length,
+  });
   els.btnSelectCandidates.disabled = false;
 
   groups.forEach((group, index) => {
@@ -120,7 +188,10 @@ function renderGroups(result) {
 
     const title = document.createElement("h3");
     title.className = "group-title";
-    title.textContent = `グループ ${index + 1}（${group.count || (group.files || []).length} ファイル）`;
+    title.textContent = t("groupTitle", {
+      n: index + 1,
+      count: group.count || (group.files || []).length,
+    });
     section.appendChild(title);
 
     for (const file of group.files || []) {
@@ -131,20 +202,20 @@ function renderGroups(result) {
       const check = document.createElement("input");
       check.type = "checkbox";
       check.disabled = keep;
-      check.title = keep ? "★ KEEP は削除対象にできません" : "削除候補として選択";
+      check.title = keep ? t("keepDisabledTitle") : t("candidateSelectTitle");
       check.addEventListener("change", updateDeleteButton);
       checkboxByPath.set(file.path, check);
 
       const badge = document.createElement("span");
       badge.className = `badge ${keep ? "keep" : "candidate"}`;
-      badge.textContent = keep ? "★ KEEP" : "delete候補";
+      badge.textContent = keep ? t("badgeKeep") : t("badgeCandidate");
 
       const pathWrap = document.createElement("div");
       const pathBtn = document.createElement("button");
       pathBtn.type = "button";
       pathBtn.className = "path path-btn";
       pathBtn.textContent = file.path;
-      pathBtn.title = "フォルダで表示";
+      pathBtn.title = t("showInFolder");
       pathBtn.addEventListener("click", () => window.vdf.showInFolder(file.path));
       pathWrap.appendChild(pathBtn);
 
@@ -167,6 +238,9 @@ function renderGroups(result) {
   updateDeleteButton();
 }
 
+els.langEn.addEventListener("click", () => setLocale("en"));
+els.langJa.addEventListener("click", () => setLocale("ja"));
+
 els.btnBrowse.addEventListener("click", async () => {
   const folder = await window.vdf.selectFolder();
   if (folder) els.folder.value = folder;
@@ -175,16 +249,17 @@ els.btnBrowse.addEventListener("click", async () => {
 els.btnScan.addEventListener("click", async () => {
   const folder = els.folder.value.trim();
   if (!folder) {
-    els.statusText.textContent = "フォルダを選択してください";
+    els.statusText.dataset.dynamic = "1";
+    els.statusText.textContent = t("needFolder");
     return;
   }
 
   els.log.textContent = "";
   els.log.hidden = true;
-  setProgress(0, 0, "スキャン開始…");
+  setProgress(0, 0, t("scanStarting"));
   setScanning(true);
   els.groups.innerHTML = "";
-  els.summary.textContent = "スキャン中…";
+  els.summary.textContent = t("summaryScanning");
   els.btnSelectCandidates.disabled = true;
   updateDeleteButton();
 
@@ -201,7 +276,8 @@ els.btnScan.addEventListener("click", async () => {
 
   if (!res.ok) {
     setScanning(false);
-    els.statusText.textContent = res.error || "開始に失敗しました";
+    els.statusText.dataset.dynamic = "1";
+    els.statusText.textContent = res.error || t("startFailed");
   }
 });
 
@@ -220,7 +296,7 @@ els.btnDelete.addEventListener("click", () => {
   const paths = selectedCandidatePaths();
   if (!paths.length) return;
 
-  els.confirmMessage.textContent = `次の ${paths.length} 件を削除しますか？`;
+  els.confirmMessage.textContent = t("confirmMessage", { n: paths.length });
   els.confirmList.innerHTML = "";
   for (const p of paths) {
     const li = document.createElement("li");
@@ -249,28 +325,38 @@ els.dialog.addEventListener("close", async () => {
   }
 
   if (result.failed && result.failed.length) {
-    appendLog(`削除失敗: ${result.failed.map((f) => `${f.path} (${f.error})`).join(", ")}`);
-    els.statusText.textContent = `一部削除に失敗しました（成功 ${result.deleted.length} / 失敗 ${result.failed.length}）`;
+    appendLog(
+      t("deleteFailedLog", {
+        detail: result.failed.map((f) => `${f.path} (${f.error})`).join(", "),
+      })
+    );
+    els.statusText.dataset.dynamic = "1";
+    els.statusText.textContent = t("deletedPartial", {
+      ok: result.deleted.length,
+      fail: result.failed.length,
+    });
   } else {
-    els.statusText.textContent = `${result.deleted.length} 件を削除しました`;
+    els.statusText.dataset.dynamic = "1";
+    els.statusText.textContent = t("deletedOk", { n: result.deleted.length });
   }
 });
 
-const PHASE_LABELS = {
-  listing: "一覧",
-  probing: "メタデータ",
-  coarse: "粗い先出し",
-  coarse_compare: "候補抽出",
-  dense: "密確認",
-  analyzing: "解析",
-  comparing: "比較",
+const PHASE_KEYS = {
+  listing: "phaseListing",
+  probing: "phaseProbing",
+  coarse: "phaseCoarse",
+  coarse_compare: "phaseCoarseCompare",
+  dense: "phaseDense",
+  analyzing: "phaseAnalyzing",
+  comparing: "phaseComparing",
 };
 
 window.vdf.onProgress((data) => {
   const current = Number(data.current) || 0;
   const total = Number(data.total) || 0;
-  const phase = data.phase ? PHASE_LABELS[data.phase] || data.phase : "";
-  const base = data.message || "処理中…";
+  const phaseKey = data.phase ? PHASE_KEYS[data.phase] : null;
+  const phase = phaseKey ? t(phaseKey) : data.phase || "";
+  const base = data.message || t("processing");
   const message = phase ? `[${phase}] ${base}` : base;
   setProgress(current, total, message);
 });
@@ -282,16 +368,18 @@ window.vdf.onLog((data) => {
 window.vdf.onDone((data) => {
   setScanning(false);
   if (data.cancelled) {
-    setProgress(0, 0, "キャンセルしました");
-    els.summary.textContent = "スキャンはキャンセルされました。";
+    setProgress(0, 0, t("cancelled"));
+    els.summary.textContent = t("summaryCancelled");
     return;
   }
   if (!data.ok) {
-    setProgress(0, 0, "エラー");
-    els.summary.textContent = data.error || "スキャンに失敗しました";
+    setProgress(0, 0, t("error"));
+    els.summary.textContent = data.error || t("scanFailed");
     appendLog(data.error || "unknown error");
     return;
   }
-  setProgress(100, 100, "完了");
+  setProgress(100, 100, t("done"));
   renderGroups(data.result);
 });
+
+applyStaticI18n();

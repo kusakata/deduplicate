@@ -1,18 +1,97 @@
 {
   "name": "video-duplicate-finder",
-  "version": "1.0.0",
-  "description": "動画の視覚的重複を検出し、残すべき高解像度ファイルを推奨する Electron デスクトップアプリ",
+  "version": "0.1.0",
+  "description": "Find visual video duplicates and recommend the higher-resolution file to keep (Electron desktop app)",
   "main": "electron/main.js",
-  "author": "kusakata",
+  "author": "a25136sh",
   "license": "MIT",
+  "homepage": "https://github.com/a25136sh/video-duplicate-finder",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/a25136sh/video-duplicate-finder.git"
+  },
+  "bugs": {
+    "url": "https://github.com/a25136sh/video-duplicate-finder/issues"
+  },
   "scripts": {
     "start": "electron .",
-    "pack": "echo \"パッケージ化は未設定です。electron-builder 等を追加してください。\" && exit 0"
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder",
+    "dist:linux": "electron-builder --linux",
+    "dist:win": "electron-builder --win",
+    "dist:mac": "electron-builder --mac"
   },
   "devDependencies": {
-    "electron": "^33.2.0"
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
   },
-  "allowScripts": {
-    "electron@33.4.11": true
+  "build": {
+    "appId": "com.a25136sh.videoduplicatefinder",
+    "productName": "Video Duplicate Finder",
+    "copyright": "Copyright © 2026 a25136sh",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "renderer/**/*",
+      "i18n/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "video-duplicate-finder.py",
+        "to": "video-duplicate-finder.py"
+      },
+      {
+        "from": "requirements.txt",
+        "to": "requirements.txt"
+      }
+    ],
+    "asar": true,
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility",
+      "synopsis": "Find visual duplicates among video files"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.utilities",
+      "identity": null
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "a25136sh",
+        "repo": "video-duplicate-finder"
+      }
+    ]
   }
 }

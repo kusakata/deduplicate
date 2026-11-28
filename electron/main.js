@@ -4,25 +4,47 @@ const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const { spawn } = require("child_process");
-
-const ROOT = path.join(__dirname, "..");
-const SCRIPT = path.join(ROOT, "video-duplicate-finder.py");
+const I18n = require("../i18n/strings");
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
 /** @type {import('child_process').ChildProcess | null} */
 let scanProcess = null;
+/** @type {string} */
+let uiLocale = I18n.normalizeLocale(app.getLocale ? app.getLocale() : "en");
+
+function t(key, vars) {
+  return I18n.t(uiLocale, key, vars);
+}
+
+function getAppRoot() {
+  // Dev: project root. Packaged: extraResources next to the asar.
+  if (app.isPackaged) {
+    return process.resourcesPath;
+  }
+  return path.join(__dirname, "..");
+}
+
+function getScriptPath() {
+  return path.join(getAppRoot(), "video-duplicate-finder.py");
+}
 
 function resolvePython() {
   const isWin = process.platform === "win32";
-  const venvPython = path.join(
-    ROOT,
-    ".venv",
-    isWin ? "Scripts" : "bin",
-    isWin ? "python.exe" : "python"
+  const root = getAppRoot();
+  // Prefer project .venv in development; packaged installs use system Python.
+  const candidates = [];
+  if (!app.isPackaged) {
+    candidates.push(
+      path.join(root, ".venv", isWin ? "Scripts" : "bin", isWin ? "python.exe" : "python")
+    );
+  }
+  // Also check beside resources (user-droppable venv is uncommon but harmless)
+  candidates.push(
+    path.join(root, ".venv", isWin ? "Scripts" : "bin", isWin ? "python.exe" : "python")
   );
-  if (fs.existsSync(venvPython)) {
-    return venvPython;
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
   }
   return isWin ? "python" : "python3";
 }
@@ -33,7 +55,7 @@ function createWindow() {
     height: 780,
     minWidth: 820,
     minHeight: 560,
-    title: "動画重複ファインダー",
+    title: t("appTitle"),
     backgroundColor: "#1a1d23",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -43,7 +65,7 @@ function createWindow() {
     },
   });
 
-  mainWindow.loadFile(path.join(ROOT, "renderer", "index.html"));
+  mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
 
   mainWindow.on("closed", () => {
     mainWindow = null;
@@ -60,10 +82,22 @@ function send(channel, payload) {
   }
 }
 
+ipcMain.handle("app:setLocale", async (_event, next) => {
+  uiLocale = I18n.normalizeLocale(next);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setTitle(t("appTitle"));
+  }
+  return { ok: true, locale: uiLocale };
+});
+
+ipcMain.handle("app:getLocale", async () => {
+  return { locale: uiLocale, osLocale: app.getLocale() };
+});
+
 ipcMain.handle("dialog:selectFolder", async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ["openDirectory"],
-    title: "調査するフォルダを選択",
+    title: t("selectFolderDialog"),
   });
   if (result.canceled || !result.filePaths.length) {
     return null;
@@ -73,7 +107,7 @@ ipcMain.handle("dialog:selectFolder", async () => {
 
 ipcMain.handle("shell:showItem", async (_event, filePath) => {
   if (typeof filePath !== "string" || !filePath) {
-    return { ok: false, error: "パスが不正です" };
+    return { ok: false, error: t("badPath") };
   }
   shell.showItemInFolder(filePath);
   return { ok: true };
@@ -81,16 +115,18 @@ ipcMain.handle("shell:showItem", async (_event, filePath) => {
 
 ipcMain.handle("scan:start", async (_event, options) => {
   if (scanProcess) {
-    return { ok: false, error: "すでにスキャン中です" };
+    return { ok: false, error: t("alreadyScanning") };
   }
   if (!options || typeof options.folder !== "string" || !options.folder) {
-    return { ok: false, error: "フォルダを指定してください" };
-  }
-  if (!fs.existsSync(SCRIPT)) {
-    return { ok: false, error: `スクリプトが見つかりません: ${SCRIPT}` };
+    return { ok: false, error: t("folderRequired") };
   }
 
-  const args = [SCRIPT, options.folder, "--json"];
+  const script = getScriptPath();
+  if (!fs.existsSync(script)) {
+    return { ok: false, error: t("scriptMissing", { path: script }) };
+  }
+
+  const args = [script, options.folder, "--json"];
   if (options.recursive) {
     args.push("--recursive");
   }
@@ -116,7 +152,7 @@ ipcMain.handle("scan:start", async (_event, options) => {
 
   try {
     scanProcess = spawn(python, args, {
-      cwd: ROOT,
+      cwd: getAppRoot(),
       env: { ...process.env, PYTHONUNBUFFERED: "1" },
     });
   } catch (err) {
@@ -152,7 +188,7 @@ ipcMain.handle("scan:start", async (_event, options) => {
     scanProcess = null;
     send("scan:done", {
       ok: false,
-      error: `Python の起動に失敗しました (${python}): ${err.message}`,
+      error: t("pythonSpawnFailed", { python, message: err.message }),
     });
   });
 
@@ -162,7 +198,7 @@ ipcMain.handle("scan:start", async (_event, options) => {
       const detail = (stderr || stdout || "").trim();
       send("scan:done", {
         ok: false,
-        error: detail || `スキャンが終了コード ${code} で失敗しました`,
+        error: detail || t("scanExitFailed", { code }),
         exitCode: code,
       });
       return;
@@ -173,7 +209,7 @@ ipcMain.handle("scan:start", async (_event, options) => {
     } catch (err) {
       send("scan:done", {
         ok: false,
-        error: `結果 JSON の解析に失敗しました: ${err.message}`,
+        error: t("jsonParseFailed", { message: err.message }),
         raw: stdout.slice(0, 2000),
       });
     }
@@ -184,24 +220,24 @@ ipcMain.handle("scan:start", async (_event, options) => {
 
 ipcMain.handle("scan:cancel", async () => {
   if (!scanProcess) {
-    return { ok: false, error: "実行中のスキャンはありません" };
+    return { ok: false, error: t("noActiveScan") };
   }
   scanProcess.kill("SIGTERM");
   scanProcess = null;
-  send("scan:done", { ok: false, error: "スキャンをキャンセルしました", cancelled: true });
+  send("scan:done", { ok: false, error: t("scanCancelledMsg"), cancelled: true });
   return { ok: true };
 });
 
 ipcMain.handle("files:delete", async (_event, paths) => {
   if (!Array.isArray(paths) || paths.length === 0) {
-    return { ok: false, error: "削除対象がありません", deleted: [], failed: [] };
+    return { ok: false, error: t("nothingToDelete"), deleted: [], failed: [] };
   }
 
   const deleted = [];
   const failed = [];
   for (const filePath of paths) {
     if (typeof filePath !== "string" || !filePath) {
-      failed.push({ path: filePath, error: "不正なパス" });
+      failed.push({ path: filePath, error: t("badPathItem") });
       continue;
     }
     try {
@@ -215,6 +251,7 @@ ipcMain.handle("files:delete", async (_event, paths) => {
 });
 
 app.whenReady().then(() => {
+  uiLocale = I18n.normalizeLocale(app.getLocale());
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

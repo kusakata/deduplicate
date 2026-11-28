@@ -45,6 +45,56 @@ body {
   margin-bottom: 20px;
 }
 
+.hero-top {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-elevated) 88%, black);
+}
+
+.lang-label {
+  margin: 0 4px 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lang-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.lang-btn:hover {
+  color: var(--text);
+  background: var(--bg-soft);
+}
+
+.lang-btn.active,
+.lang-btn[aria-pressed="true"] {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-soft));
+}
+
 .eyebrow {
   margin: 0 0 6px;
   color: var(--accent);
