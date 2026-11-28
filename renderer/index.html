@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>動画重複ファインダー</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">Video Duplicate Finder</p>
+          <h1>動画重複ファインダー</h1>
+          <p class="lede">
+            見た目の類似度で重複を検出し、解像度の高いファイルを ★ KEEP として推奨します。
+            既定ではレポートのみで、削除は確認後のみ実行します。
+          </p>
+        </div>
+      </header>
+
+      <main class="panel">
+        <section class="controls" aria-label="スキャン設定">
+          <div class="field folder-field">
+            <label for="folder">対象フォルダ</label>
+            <div class="folder-row">
+              <input id="folder" type="text" readonly placeholder="フォルダを選択してください" />
+              <button type="button" id="btn-browse" class="btn secondary">参照…</button>
+            </div>
+          </div>
+
+          <div class="options-grid">
+            <label class="check">
+              <input type="checkbox" id="recursive" />
+              <span>サブフォルダも再帰検索</span>
+            </label>
+
+            <div class="field">
+              <label for="interval">抽出間隔（分）</label>
+              <input id="interval" type="number" min="0.1" step="0.5" value="10" />
+            </div>
+
+            <div class="field">
+              <label for="threshold">類似しきい値（Hamming）</label>
+              <input id="threshold" type="number" min="0" max="64" step="1" value="10" />
+            </div>
+
+            <div class="field">
+              <label for="match-ratio">一致割合（0–1）</label>
+              <input id="match-ratio" type="number" min="0" max="1" step="0.05" value="0.5" />
+            </div>
+          </div>
+
+          <div class="actions">
+            <button type="button" id="btn-scan" class="btn primary">スキャン開始</button>
+            <button type="button" id="btn-cancel" class="btn ghost" disabled>キャンセル</button>
+          </div>
+        </section>
+
+        <section class="progress-block" aria-live="polite">
+          <div class="progress-meta">
+            <span id="status-text">待機中</span>
+            <span id="progress-count"></span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="progress-bar" class="progress-fill"></div>
+          </div>
+          <pre id="log" class="log" hidden></pre>
+        </section>
+
+        <section class="results" aria-label="結果">
+          <div class="results-header">
+            <h2>重複グループ</h2>
+            <div class="results-actions">
+              <button type="button" id="btn-select-candidates" class="btn secondary" disabled>
+                削除候補を選択
+              </button>
+              <button type="button" id="btn-delete" class="btn danger" disabled>
+                選択を削除…
+              </button>
+            </div>
+          </div>
+          <p id="summary" class="summary">まだスキャンしていません。</p>
+          <div id="groups" class="groups"></div>
+        </section>
+      </main>
+    </div>
+
+    <dialog id="confirm-dialog">
+      <form method="dialog" class="dialog-body">
+        <h3>ファイル削除の確認</h3>
+        <p id="confirm-message"></p>
+        <ul id="confirm-list" class="confirm-list"></ul>
+        <p class="warn">この操作は取り消せません。★ KEEP のファイルは削除対象にできません。</p>
+        <div class="dialog-actions">
+          <button value="cancel" class="btn ghost">キャンセル</button>
+          <button value="confirm" class="btn danger" id="confirm-delete">削除する</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="app.js"></script>
+  </body>
+</html>
