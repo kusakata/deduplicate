@@ -10,7 +10,7 @@
 
 ## ダウンロード（リリース）
 
-[GitHub Releases](https://github.com/a25136sh/video-duplicate-finder/releases) に OS 別のインストーラ／アーカイブを公開します。
+[GitHub Releases](https://github.com/kusakata/deduplicate/releases) に OS 別のインストーラ／アーカイブを公開します。
 
 | OS | 主な形式 |
 |----|----------|
@@ -41,8 +41,8 @@ Electron UI はパッケージされますが、**Python 3.9+ と ffmpeg/ffprobe
 ## ソースからのセットアップ
 
 ```bash
-git clone https://github.com/a25136sh/video-duplicate-finder.git
-cd video-duplicate-finder
+git clone https://github.com/kusakata/deduplicate.git
+cd deduplicate
 
 python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate

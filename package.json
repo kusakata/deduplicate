@@ -5,13 +5,13 @@
   "main": "electron/main.js",
   "author": "a25136sh <a25136sh@users.noreply.github.com>",
   "license": "MIT",
-  "homepage": "https://github.com/a25136sh/video-duplicate-finder",
+  "homepage": "https://github.com/kusakata/deduplicate",
   "repository": {
     "type": "git",
-    "url": "https://github.com/a25136sh/video-duplicate-finder.git"
+    "url": "https://github.com/kusakata/deduplicate.git"
   },
   "bugs": {
-    "url": "https://github.com/a25136sh/video-duplicate-finder/issues"
+    "url": "https://github.com/kusakata/deduplicate/issues"
   },
   "scripts": {
     "start": "electron .",
@@ -90,8 +90,8 @@
     "publish": [
       {
         "provider": "github",
-        "owner": "a25136sh",
-        "repo": "video-duplicate-finder"
+        "owner": "kusakata",
+        "repo": "deduplicate"
       }
     ]
   }

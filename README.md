@@ -6,7 +6,7 @@ Desktop app that finds **visually similar** video duplicates (resolution/codec m
 
 ## Download (releases)
 
-Installers / archives are published on the [GitHub Releases](https://github.com/a25136sh/video-duplicate-finder/releases) page for:
+Installers / archives are published on the [GitHub Releases](https://github.com/kusakata/deduplicate/releases) page for:
 
 | OS | Typical assets |
 |----|----------------|
@@ -37,8 +37,8 @@ Honest packaging note: release binaries ship the Electron UI **and** the Python 
 ## Install from source
 
 ```bash
-git clone https://github.com/a25136sh/video-duplicate-finder.git
-cd video-duplicate-finder
+git clone https://github.com/kusakata/deduplicate.git
+cd deduplicate
 
 # Python deps (recommended: venv)
 python3 -m venv .venv
