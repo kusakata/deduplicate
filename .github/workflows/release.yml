@@ -111,6 +111,14 @@ jobs:
           \) -print -exec cp -n {} upload/ \;
           ls -lah upload
 
+      - name: Remove polluted v0.1.0 release
+        if: steps.tag.outputs.name == 'v0.1.1'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete v0.1.0 --repo "${{ github.repository }}" --yes --cleanup-tag || true
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

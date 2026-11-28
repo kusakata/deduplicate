@@ -1,6 +1,6 @@
 {
   "name": "video-duplicate-finder",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Find visual video duplicates and recommend the higher-resolution file to keep (Electron desktop app)",
   "main": "electron/main.js",
   "author": "kusakata",
@@ -28,7 +28,7 @@
   "build": {
     "appId": "com.kusakata.videoduplicatefinder",
     "productName": "Video Duplicate Finder",
-    "copyright": "Copyright © 2026 kusakata",
+    "copyright": "Copyright \u00a9 2026 kusakata",
     "directories": {
       "output": "dist",
       "buildResources": "build"
