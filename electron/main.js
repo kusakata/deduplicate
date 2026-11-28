@@ -103,6 +103,12 @@ ipcMain.handle("scan:start", async (_event, options) => {
   if (options.matchRatio != null && options.matchRatio !== "") {
     args.push("--match-ratio", String(options.matchRatio));
   }
+  if (options.jobs != null && options.jobs !== "") {
+    args.push("--jobs", String(options.jobs));
+  }
+  if (options.noCoarse) {
+    args.push("--no-coarse");
+  }
 
   const python = resolvePython();
   let stdout = "";

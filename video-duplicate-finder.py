@@ -5,20 +5,28 @@ Video Duplicate Finder
 Find visually duplicate videos in a folder using perceptual hashes of
 sampled frames (works across different resolutions/codecs). Never deletes
 files — only reports groups and marks the recommended keep file.
+
+Speed path (default):
+  1) Parallel probe + coarse mid-early hashes across videos (--jobs)
+  2) Candidate pairs from coarse matches (recall-oriented threshold)
+  3) Dense interval sampling + strict match-ratio only for candidates
+     (low-info frames dropped; duration gate; no grouping on coarse alone)
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable, TypeVar
 
 try:
     import imagehash
@@ -53,6 +61,21 @@ VIDEO_EXTENSIONS = {
     ".ogv",
 }
 
+# Defaults: tighter than early releases to cut false mega-groups from weak edges /
+# black-frame collisions, while still catching same-content re-encodes.
+DEFAULT_THRESHOLD = 6  # was 10
+DEFAULT_MATCH_RATIO = 0.7  # was 0.5
+DEFAULT_DURATION_TOLERANCE = 0.20  # skip pairs whose durations differ by more than this fraction
+COARSE_THRESHOLD_SLACK = 4  # coarse stage is recall-oriented: threshold + slack
+MIN_MATCHING_FRAMES = 2  # require ≥2 agreeing timestamps when enough samples exist
+# Low-information frames (near-black / flat) hash almost identically across unrelated clips
+NEAR_BLACK_MEAN = 18.0
+LOW_VARIANCE_STD = 12.0
+NEAR_WHITE_MEAN = 237.0
+
+T = TypeVar("T")
+R = TypeVar("R")
+
 
 @dataclass
 class VideoInfo:
@@ -63,6 +86,7 @@ class VideoInfo:
     bitrate: int  # bits per second (0 if unknown)
     size_bytes: int
     frame_hashes: list[str] = field(default_factory=list)
+    coarse_hashes: list[str] = field(default_factory=list)
 
     @property
     def pixels(self) -> int:
@@ -84,6 +108,10 @@ def require_ffmpeg() -> None:
             file=sys.stderr,
         )
         sys.exit(1)
+
+
+def default_jobs() -> int:
+    return max(1, os.cpu_count() or 4)
 
 
 def list_videos(folder: Path, recursive: bool) -> list[Path]:
@@ -176,6 +204,51 @@ def sample_timestamps(duration: float, interval_minutes: float) -> list[float]:
     return timestamps
 
 
+def coarse_timestamps(duration: float) -> list[float]:
+    """
+    Few samples for candidate screening (recall-oriented).
+
+    Prefer mid-early / mid / mid-late over t=0 so common black intros do not
+    dominate the only coarse hashes (low-info frames are dropped later anyway).
+    """
+    if duration <= 0:
+        return [0.0]
+
+    end_pad = min(0.5, max(0.05, duration * 0.02))
+    late = max(0.0, duration - end_pad)
+
+    # Fractions chosen to skip typical short black intros while staying cheap.
+    if duration < 2.0:
+        fracs = (0.35, 0.70)
+    elif duration < 8.0:
+        fracs = (0.25, 0.50, 0.75)
+    else:
+        # Cap absolute offsets so long videos stay cheap to hash
+        points = [
+            min(duration * 0.12, 45.0, late),
+            min(duration * 0.35, 120.0, late),
+            min(duration * 0.60, 240.0, late),
+        ]
+        seen: set[float] = set()
+        out: list[float] = []
+        for t in points:
+            key = round(t, 3)
+            if key not in seen:
+                seen.add(key)
+                out.append(min(max(t, 0.0), late))
+        return out or [0.0]
+
+    seen = set()
+    out = []
+    for frac in fracs:
+        t = min(max(duration * frac, 0.0), late)
+        key = round(t, 3)
+        if key not in seen:
+            seen.add(key)
+            out.append(t)
+    return out or [0.0]
+
+
 def extract_frame(video: Path, timestamp: float, out_path: Path) -> bool:
     # Seek before -i for speed; fall back to input-seek if that yields nothing
     attempts = [
@@ -204,8 +277,28 @@ def extract_frame(video: Path, timestamp: float, out_path: Path) -> bool:
     return False
 
 
+def is_low_information_frame(img: Image.Image) -> bool:
+    """True for near-black / near-white / flat frames that collide across unrelated clips."""
+    gray = img.convert("L").resize((64, 64))
+    # Pillow 14 deprecates getdata(); prefer get_flattened_data when present.
+    flat = getattr(gray, "get_flattened_data", None)
+    pixels = list(flat() if callable(flat) else gray.getdata())
+    if not pixels:
+        return True
+    mean = sum(pixels) / len(pixels)
+    var = sum((p - mean) ** 2 for p in pixels) / len(pixels)
+    std = var**0.5
+    if mean < NEAR_BLACK_MEAN:
+        return True
+    if mean > NEAR_WHITE_MEAN and std < LOW_VARIANCE_STD * 1.5:
+        return True
+    if std < LOW_VARIANCE_STD:
+        return True
+    return False
+
+
 def compute_frame_hashes(video: Path, timestamps: Iterable[float], hash_size: int = 8) -> list[str]:
-    """Compute pHash for each sampled frame (hash_size=8 → 64-bit; good cross-res default)."""
+    """Compute pHash for informative sampled frames (hash_size=8 → 64-bit; good cross-res default)."""
     hashes: list[str] = []
     with tempfile.TemporaryDirectory(prefix="vdf-frames-") as tmp:
         tmpdir = Path(tmp)
@@ -218,6 +311,8 @@ def compute_frame_hashes(video: Path, timestamps: Iterable[float], hash_size: in
                     # Normalize geometry so resolution/aspect quirks matter less
                     img = img.convert("RGB")
                     img.thumbnail((512, 512))
+                    if is_low_information_frame(img):
+                        continue
                     h = imagehash.phash(img, hash_size=hash_size)
                     hashes.append(str(h))
             except OSError:
@@ -232,13 +327,32 @@ def hamming_distance(a: str, b: str) -> int:
     return imagehash.hex_to_hash(a) - imagehash.hex_to_hash(b)
 
 
+def durations_compatible(
+    duration_a: float,
+    duration_b: float,
+    tolerance: float | None,
+) -> bool:
+    """False when both durations are known and relative difference exceeds tolerance."""
+    if tolerance is None or tolerance < 0:
+        return True
+    if duration_a <= 0 or duration_b <= 0:
+        return True
+    longer = max(duration_a, duration_b)
+    shorter = min(duration_a, duration_b)
+    if longer <= 0:
+        return True
+    return (longer - shorter) / longer <= tolerance
+
+
 def videos_are_similar(
     hashes_a: list[str],
     hashes_b: list[str],
     threshold: int,
-    match_ratio: float = 0.5,
+    match_ratio: float = DEFAULT_MATCH_RATIO,
+    *,
+    min_matching_frames: int = MIN_MATCHING_FRAMES,
 ) -> bool:
-    """True if enough frame pairs match within Hamming threshold (majority / average)."""
+    """True if enough informative frame pairs match (ratio + absolute multi-timestamp floor)."""
     if not hashes_a or not hashes_b:
         return False
 
@@ -249,14 +363,42 @@ def videos_are_similar(
         best = min(hamming_distance(ha, hb) for hb in longer)
         if best <= threshold:
             matches += 1
+    needed = min(min_matching_frames, len(shorter))
+    if matches < needed:
+        return False
     return (matches / len(shorter)) >= match_ratio
+
+
+def videos_are_coarse_candidates(
+    hashes_a: list[str],
+    hashes_b: list[str],
+    threshold: int,
+) -> bool:
+    """Recall-oriented stage-1 screen: any single close informative frame → dense confirm."""
+    if not hashes_a or not hashes_b:
+        return False
+    shorter, longer = (hashes_a, hashes_b) if len(hashes_a) <= len(hashes_b) else (hashes_b, hashes_a)
+    for ha in shorter:
+        if min(hamming_distance(ha, hb) for hb in longer) <= threshold:
+            return True
+    return False
 
 
 def build_duplicate_groups(
     videos: list[VideoInfo],
     threshold: int,
     match_ratio: float,
+    *,
+    pair_filter: set[tuple[int, int]] | None = None,
+    hash_attr: str = "frame_hashes",
+    duration_tolerance: float | None = DEFAULT_DURATION_TOLERANCE,
 ) -> list[list[VideoInfo]]:
+    """
+    Group only on dense-confirmed pairwise edges.
+
+    Coarse candidate edges never union alone — pair_filter must already be dense-validated
+    (or None for --no-coarse full pairwise dense). Transitivity only follows confirmed edges.
+    """
     n = len(videos)
     parent = list(range(n))
 
@@ -273,9 +415,19 @@ def build_duplicate_groups(
 
     for i in range(n):
         for j in range(i + 1, n):
+            if pair_filter is not None and (i, j) not in pair_filter:
+                continue
+            if not durations_compatible(
+                videos[i].duration,
+                videos[j].duration,
+                duration_tolerance,
+            ):
+                continue
+            ha = getattr(videos[i], hash_attr)
+            hb = getattr(videos[j], hash_attr)
             if videos_are_similar(
-                videos[i].frame_hashes,
-                videos[j].frame_hashes,
+                ha,
+                hb,
                 threshold=threshold,
                 match_ratio=match_ratio,
             ):
@@ -289,6 +441,32 @@ def build_duplicate_groups(
     groups = [g for g in buckets.values() if len(g) >= 2]
     groups.sort(key=lambda g: min(x.path for x in g))
     return groups
+
+
+def find_coarse_candidate_pairs(
+    videos: list[VideoInfo],
+    threshold: int,
+    *,
+    duration_tolerance: float | None = DEFAULT_DURATION_TOLERANCE,
+) -> set[tuple[int, int]]:
+    """Recall-oriented candidates only; final groups still need dense confirmation."""
+    pairs: set[tuple[int, int]] = set()
+    n = len(videos)
+    for i in range(n):
+        for j in range(i + 1, n):
+            if not durations_compatible(
+                videos[i].duration,
+                videos[j].duration,
+                duration_tolerance,
+            ):
+                continue
+            if videos_are_coarse_candidates(
+                videos[i].coarse_hashes,
+                videos[j].coarse_hashes,
+                threshold=threshold,
+            ):
+                pairs.add((i, j))
+    return pairs
 
 
 def pick_best_to_keep(group: list[VideoInfo]) -> VideoInfo:
@@ -366,11 +544,40 @@ def groups_to_json(groups: list[list[VideoInfo]]) -> list[dict]:
         for v in sorted(group, key=lambda x: (-x.pixels, -x.bitrate, -x.size_bytes)):
             d = asdict(v)
             d.pop("frame_hashes", None)
+            d.pop("coarse_hashes", None)
             d["keep"] = v.path == best.path
             d["recommendation"] = "keep" if v.path == best.path else "delete_candidate"
             items.append(d)
         out.append({"count": len(items), "files": items})
     return out
+
+
+def map_parallel(
+    items: list[T],
+    fn: Callable[[T], R],
+    *,
+    jobs: int,
+    on_progress: Callable[[int, int, T, R | BaseException], None] | None = None,
+) -> list[R | BaseException]:
+    """Run fn over items with a thread pool; preserve input order in results."""
+    if not items:
+        return []
+    workers = max(1, min(jobs, len(items)))
+    results: list[R | BaseException | None] = [None] * len(items)
+    done = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        future_map = {pool.submit(fn, item): idx for idx, item in enumerate(items)}
+        for fut in as_completed(future_map):
+            idx = future_map[fut]
+            try:
+                value: R | BaseException = fut.result()
+            except BaseException as exc:  # noqa: BLE001 — surface per-item failures
+                value = exc
+            results[idx] = value
+            done += 1
+            if on_progress is not None:
+                on_progress(done, len(items), items[idx], value)
+    return [r if r is not None else RuntimeError("missing result") for r in results]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -397,14 +604,49 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--threshold",
         type=int,
-        default=10,
-        help="知覚ハッシュの Hamming 距離しきい値。小さいほど厳密 (default: 10)",
+        default=DEFAULT_THRESHOLD,
+        help=(
+            "知覚ハッシュの Hamming 距離しきい値（密確認）。小さいほど厳密 "
+            f"(default: {DEFAULT_THRESHOLD}; previously 10)"
+        ),
     )
     parser.add_argument(
         "--match-ratio",
         type=float,
-        default=0.5,
-        help="重複判定に必要な一致フレーム割合 0–1 (default: 0.5)",
+        default=DEFAULT_MATCH_RATIO,
+        help=(
+            "密確認で重複とみなす一致フレーム割合 0–1 "
+            f"(default: {DEFAULT_MATCH_RATIO}; previously 0.5)。"
+            f"かつ一致フレーム数が最大 {MIN_MATCHING_FRAMES} 以上必要"
+        ),
+    )
+    parser.add_argument(
+        "--max-duration-diff",
+        type=float,
+        default=DEFAULT_DURATION_TOLERANCE,
+        metavar="FRAC",
+        help=(
+            "尺の相対差がこの割合を超えるペアは候補・確定から除外 "
+            f"(default: {DEFAULT_DURATION_TOLERANCE})。無効化は --no-duration-gate"
+        ),
+    )
+    parser.add_argument(
+        "--no-duration-gate",
+        action="store_true",
+        help="尺差ゲートを無効化し、尺が大きく違う動画も比較する",
+    )
+    parser.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=None,
+        metavar="N",
+        help=f"並列ワーカー数（ffprobe / フレーム抽出 / ハッシュ）。省略時は CPU 数 ({default_jobs()})",
+    )
+    parser.add_argument(
+        "--no-coarse",
+        action="store_true",
+        help="粗い先出しを無効化し、全動画を密なフレーム抽出で比較する",
     )
     parser.add_argument(
         "--json",
@@ -437,9 +679,26 @@ def emit_progress(message: str, *, json_mode: bool, quiet: bool, **extra: object
         print(message, flush=True)
 
 
+def _probe_one(path: Path) -> VideoInfo:
+    return probe_video(path)
+
+
+def _hash_one(args: tuple[str, list[float]]) -> list[str]:
+    path_str, stamps = args
+    return compute_frame_hashes(Path(path_str), stamps)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     require_ffmpeg()
+
+    jobs = default_jobs() if args.jobs is None else max(1, args.jobs)
+    use_coarse = not args.no_coarse
+    duration_tolerance: float | None = (
+        None if args.no_duration_gate else max(0.0, float(args.max_duration_diff))
+    )
+    # Coarse stage stays recall-oriented; dense confirmation uses the strict threshold.
+    coarse_threshold = args.threshold + COARSE_THRESHOLD_SLACK
 
     folder = args.folder.expanduser().resolve()
     try:
@@ -478,10 +737,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.recursive:
         emit_progress("モード: 再帰検索", json_mode=args.json_output, quiet=args.quiet)
+    duration_note = (
+        "尺ゲートなし"
+        if duration_tolerance is None
+        else f"尺差≤{duration_tolerance:.0%}"
+    )
     emit_progress(
-        f"抽出間隔: {args.interval_minutes} 分",
+        f"抽出間隔: {args.interval_minutes} 分 / 並列: {jobs} / "
+        f"threshold={args.threshold} match-ratio={args.match_ratio} / {duration_note} / "
+        f"{'粗い先出し→密確認' if use_coarse else '密抽出のみ'}",
         json_mode=args.json_output,
         quiet=args.quiet,
+        jobs=jobs,
+        coarse=use_coarse,
+        threshold=args.threshold,
+        match_ratio=args.match_ratio,
+        duration_tolerance=duration_tolerance,
     )
 
     if args.dry_run:
@@ -491,34 +762,48 @@ def main(argv: list[str] | None = None) -> int:
         print("\n削除は行いません（本ツールは推奨表示のみです）。")
         return 0
 
-    videos: list[VideoInfo] = []
     total = len(videos_paths)
-    for i, path in enumerate(videos_paths, start=1):
+
+    # --- Stage: parallel ffprobe ---
+    emit_progress(
+        f"メタデータ取得中（並列 {jobs}）…",
+        json_mode=args.json_output,
+        quiet=args.quiet,
+        phase="probing",
+        current=0,
+        total=total,
+        jobs=jobs,
+    )
+
+    def on_probe_progress(done: int, n: int, path: Path, result: object) -> None:
+        name = path.name
+        if isinstance(result, BaseException):
+            msg = f"[{done}/{n}] 解析失敗: {name}"
+        else:
+            msg = f"[{done}/{n}] メタデータ: {name}"
         emit_progress(
-            f"[{i}/{total}] 解析中: {path.name}",
+            msg,
             json_mode=args.json_output,
             quiet=args.quiet,
-            current=i,
-            total=total,
-            phase="analyzing",
+            current=done,
+            total=n,
+            phase="probing",
             file=str(path),
         )
-        try:
-            info = probe_video(path)
-            stamps = sample_timestamps(info.duration, args.interval_minutes)
-            info.frame_hashes = compute_frame_hashes(path, stamps)
-            if not info.frame_hashes:
-                if not args.quiet:
-                    print(f"  警告: フレーム抽出に失敗しました — スキップ: {path}", file=sys.stderr)
-                continue
-            videos.append(info)
-            detail = (
-                f"  {info.resolution_label}, {format_duration(info.duration)}, "
-                f"frames={len(info.frame_hashes)}"
-            )
-            emit_progress(detail, json_mode=args.json_output, quiet=args.quiet)
-        except Exception as exc:  # noqa: BLE001 — continue scanning other files
-            print(f"  警告: 解析失敗 ({path}): {exc}", file=sys.stderr)
+
+    probe_results = map_parallel(
+        videos_paths,
+        _probe_one,
+        jobs=jobs,
+        on_progress=on_probe_progress,
+    )
+
+    videos: list[VideoInfo] = []
+    for path, result in zip(videos_paths, probe_results):
+        if isinstance(result, BaseException):
+            print(f"  警告: 解析失敗 ({path}): {result}", file=sys.stderr)
+            continue
+        videos.append(result)
 
     if len(videos) < 2:
         msg = "比較可能な動画が2本未満のため、重複判定をスキップします。"
@@ -539,19 +824,268 @@ def main(argv: list[str] | None = None) -> int:
             print(msg)
         return 0
 
+    candidate_pairs: set[tuple[int, int]] | None = None
+
+    if use_coarse:
+        # --- Stage 1: coarse early-frame hashes ---
+        emit_progress(
+            "粗い先出し: 早期フレームを抽出中…",
+            json_mode=args.json_output,
+            quiet=args.quiet,
+            phase="coarse",
+            current=0,
+            total=len(videos),
+            jobs=jobs,
+        )
+
+        coarse_jobs = [
+            (v.path, coarse_timestamps(v.duration)) for v in videos
+        ]
+
+        def on_coarse_progress(done: int, n: int, item: tuple[str, list[float]], result: object) -> None:
+            name = Path(item[0]).name
+            if isinstance(result, BaseException):
+                msg = f"[{done}/{n}] 粗い抽出失敗: {name}"
+            else:
+                n_hashes = len(result) if isinstance(result, list) else 0
+                msg = f"[{done}/{n}] 粗い抽出: {name} (frames={n_hashes})"
+            emit_progress(
+                msg,
+                json_mode=args.json_output,
+                quiet=args.quiet,
+                current=done,
+                total=n,
+                phase="coarse",
+                file=item[0],
+            )
+
+        coarse_results = map_parallel(
+            coarse_jobs,
+            _hash_one,
+            jobs=jobs,
+            on_progress=on_coarse_progress,
+        )
+
+        kept: list[VideoInfo] = []
+        for v, result in zip(videos, coarse_results):
+            if isinstance(result, BaseException):
+                print(f"  警告: 粗いフレーム抽出失敗 ({v.path}): {result}", file=sys.stderr)
+                continue
+            if not result:
+                if not args.quiet:
+                    print(f"  警告: フレーム抽出に失敗しました — スキップ: {v.path}", file=sys.stderr)
+                continue
+            v.coarse_hashes = result
+            kept.append(v)
+        videos = kept
+
+        if len(videos) < 2:
+            msg = "比較可能な動画が2本未満のため、重複判定をスキップします。"
+            if args.json_output:
+                print(
+                    json.dumps(
+                        {
+                            "folder": str(folder),
+                            "video_count": len(videos),
+                            "duplicate_groups": [],
+                            "note": msg,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                print(msg)
+            return 0
+
+        emit_progress(
+            "粗い先出し: 候補ペアを抽出中…",
+            json_mode=args.json_output,
+            quiet=args.quiet,
+            phase="coarse_compare",
+            current=len(videos),
+            total=len(videos),
+        )
+        candidate_pairs = find_coarse_candidate_pairs(
+            videos,
+            threshold=coarse_threshold,
+            duration_tolerance=duration_tolerance,
+        )
+        candidate_indices = sorted({i for pair in candidate_pairs for i in pair})
+        emit_progress(
+            f"粗い先出し: 候補ペア {len(candidate_pairs)} / 対象動画 {len(candidate_indices)}",
+            json_mode=args.json_output,
+            quiet=args.quiet,
+            phase="coarse_compare",
+            current=len(videos),
+            total=len(videos),
+            candidate_pairs=len(candidate_pairs),
+            candidate_videos=len(candidate_indices),
+        )
+
+        if not candidate_pairs:
+            if args.json_output:
+                payload = {
+                    "folder": str(folder),
+                    "video_count": len(videos),
+                    "duplicate_groups": [],
+                    "note": "このツールはファイルを削除しません。recommendation を参考にしてください。",
+                }
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print_table_groups([])
+                print("※ このツールはファイルを削除しません。★ KEEP 以外は削除候補の目安です。")
+            return 0
+
+        # --- Stage 2: dense hashes only for candidates ---
+        emit_progress(
+            f"密確認: 候補 {len(candidate_indices)} 本を詳細サンプリング中…",
+            json_mode=args.json_output,
+            quiet=args.quiet,
+            phase="dense",
+            current=0,
+            total=len(candidate_indices),
+            jobs=jobs,
+        )
+
+        dense_items = [
+            (idx, videos[idx].path, sample_timestamps(videos[idx].duration, args.interval_minutes))
+            for idx in candidate_indices
+        ]
+        dense_jobs = [(path, stamps) for _, path, stamps in dense_items]
+
+        def on_dense_progress(done: int, n: int, item: tuple[str, list[float]], result: object) -> None:
+            name = Path(item[0]).name
+            if isinstance(result, BaseException):
+                msg = f"[{done}/{n}] 密抽出失敗: {name}"
+            else:
+                n_hashes = len(result) if isinstance(result, list) else 0
+                msg = f"[{done}/{n}] 密抽出: {name} (frames={n_hashes})"
+            emit_progress(
+                msg,
+                json_mode=args.json_output,
+                quiet=args.quiet,
+                current=done,
+                total=n,
+                phase="dense",
+                file=item[0],
+            )
+
+        dense_results = map_parallel(
+            dense_jobs,
+            _hash_one,
+            jobs=jobs,
+            on_progress=on_dense_progress,
+        )
+
+        for (idx, _path, _stamps), result in zip(dense_items, dense_results):
+            if isinstance(result, BaseException):
+                print(f"  警告: 密フレーム抽出失敗 ({videos[idx].path}): {result}", file=sys.stderr)
+                videos[idx].frame_hashes = []
+                continue
+            videos[idx].frame_hashes = result
+            if not result and not args.quiet:
+                print(
+                    f"  警告: フレーム抽出に失敗しました — 密確認スキップ: {videos[idx].path}",
+                    file=sys.stderr,
+                )
+
+        # Drop pairs whose dense hashes are missing
+        valid_pairs = {
+            (i, j)
+            for i, j in candidate_pairs
+            if videos[i].frame_hashes and videos[j].frame_hashes
+        }
+        candidate_pairs = valid_pairs
+    else:
+        # Dense-only path (legacy / --no-coarse)
+        emit_progress(
+            f"フレーム抽出中（並列 {jobs}）…",
+            json_mode=args.json_output,
+            quiet=args.quiet,
+            phase="analyzing",
+            current=0,
+            total=len(videos),
+            jobs=jobs,
+        )
+        dense_jobs = [
+            (v.path, sample_timestamps(v.duration, args.interval_minutes)) for v in videos
+        ]
+
+        def on_analyze_progress(done: int, n: int, item: tuple[str, list[float]], result: object) -> None:
+            name = Path(item[0]).name
+            if isinstance(result, BaseException):
+                msg = f"[{done}/{n}] 解析失敗: {name}"
+            else:
+                n_hashes = len(result) if isinstance(result, list) else 0
+                info = next((x for x in videos if x.path == item[0]), None)
+                detail = ""
+                if info is not None:
+                    detail = f" ({info.resolution_label}, {format_duration(info.duration)}, frames={n_hashes})"
+                msg = f"[{done}/{n}] 解析中: {name}{detail}"
+            emit_progress(
+                msg,
+                json_mode=args.json_output,
+                quiet=args.quiet,
+                current=done,
+                total=n,
+                phase="analyzing",
+                file=item[0],
+            )
+
+        dense_results = map_parallel(
+            dense_jobs,
+            _hash_one,
+            jobs=jobs,
+            on_progress=on_analyze_progress,
+        )
+        kept = []
+        for v, result in zip(videos, dense_results):
+            if isinstance(result, BaseException):
+                print(f"  警告: 解析失敗 ({v.path}): {result}", file=sys.stderr)
+                continue
+            if not result:
+                if not args.quiet:
+                    print(f"  警告: フレーム抽出に失敗しました — スキップ: {v.path}", file=sys.stderr)
+                continue
+            v.frame_hashes = result
+            kept.append(v)
+        videos = kept
+        if len(videos) < 2:
+            msg = "比較可能な動画が2本未満のため、重複判定をスキップします。"
+            if args.json_output:
+                print(
+                    json.dumps(
+                        {
+                            "folder": str(folder),
+                            "video_count": len(videos),
+                            "duplicate_groups": [],
+                            "note": msg,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                print(msg)
+            return 0
+
     emit_progress(
         "類似度を比較しています…",
         json_mode=args.json_output,
         quiet=args.quiet,
         phase="comparing",
-        current=total,
-        total=total,
+        current=len(videos),
+        total=len(videos),
     )
 
     groups = build_duplicate_groups(
         videos,
         threshold=args.threshold,
         match_ratio=args.match_ratio,
+        pair_filter=candidate_pairs,
+        hash_attr="frame_hashes",
+        duration_tolerance=duration_tolerance,
     )
 
     if args.json_output:

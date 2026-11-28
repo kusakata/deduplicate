@@ -6,6 +6,8 @@ const els = {
   interval: document.getElementById("interval"),
   threshold: document.getElementById("threshold"),
   matchRatio: document.getElementById("match-ratio"),
+  jobs: document.getElementById("jobs"),
+  noCoarse: document.getElementById("no-coarse"),
   btnBrowse: document.getElementById("btn-browse"),
   btnScan: document.getElementById("btn-scan"),
   btnCancel: document.getElementById("btn-cancel"),
@@ -186,12 +188,15 @@ els.btnScan.addEventListener("click", async () => {
   els.btnSelectCandidates.disabled = true;
   updateDeleteButton();
 
+  const jobsRaw = els.jobs.value.trim();
   const res = await window.vdf.startScan({
     folder,
     recursive: els.recursive.checked,
     intervalMinutes: Number(els.interval.value),
     threshold: Number(els.threshold.value),
     matchRatio: Number(els.matchRatio.value),
+    jobs: jobsRaw === "" ? "" : Number(jobsRaw),
+    noCoarse: els.noCoarse.checked,
   });
 
   if (!res.ok) {
@@ -251,10 +256,23 @@ els.dialog.addEventListener("close", async () => {
   }
 });
 
+const PHASE_LABELS = {
+  listing: "一覧",
+  probing: "メタデータ",
+  coarse: "粗い先出し",
+  coarse_compare: "候補抽出",
+  dense: "密確認",
+  analyzing: "解析",
+  comparing: "比較",
+};
+
 window.vdf.onProgress((data) => {
   const current = Number(data.current) || 0;
   const total = Number(data.total) || 0;
-  setProgress(current, total, data.message || "処理中…");
+  const phase = data.phase ? PHASE_LABELS[data.phase] || data.phase : "";
+  const base = data.message || "処理中…";
+  const message = phase ? `[${phase}] ${base}` : base;
+  setProgress(current, total, message);
 });
 
 window.vdf.onLog((data) => {

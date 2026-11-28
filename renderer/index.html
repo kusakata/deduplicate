@@ -46,13 +46,23 @@
 
             <div class="field">
               <label for="threshold">類似しきい値（Hamming）</label>
-              <input id="threshold" type="number" min="0" max="64" step="1" value="10" />
+              <input id="threshold" type="number" min="0" max="64" step="1" value="6" />
             </div>
 
             <div class="field">
               <label for="match-ratio">一致割合（0–1）</label>
-              <input id="match-ratio" type="number" min="0" max="1" step="0.05" value="0.5" />
+              <input id="match-ratio" type="number" min="0" max="1" step="0.05" value="0.7" />
             </div>
+
+            <div class="field">
+              <label for="jobs">並列数（jobs）</label>
+              <input id="jobs" type="number" min="1" step="1" placeholder="CPU数" />
+            </div>
+
+            <label class="check">
+              <input type="checkbox" id="no-coarse" />
+              <span>粗い先出しを無効（密抽出のみ）</span>
+            </label>
           </div>
 
           <div class="actions">
